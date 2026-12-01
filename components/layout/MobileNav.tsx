@@ -2,8 +2,9 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { useClerk } from '@clerk/nextjs';
 import { useState } from 'react';
-import { House, Briefcase, Receipt, Users, ChartColumn, MoreHorizontal, Settings, UserRound } from 'lucide-react';
+import { House, Briefcase, Receipt, Users, ChartColumn, MoreHorizontal, Settings, UserRound, LogOut } from 'lucide-react';
 import { cls } from '@/lib/utils';
 import { useUIStore } from '@/store/ui';
 
@@ -18,6 +19,7 @@ const tabs = [
 export function MobileNav() {
   const pathname = usePathname();
   const [moreOpen, setMoreOpen] = useState(false);
+  const { signOut } = useClerk();
   const requestSettingsTab = useUIStore((state) => state.requestSettingsTab);
   const settingsActive = pathname === '/settings' || pathname.startsWith('/settings/');
 
@@ -74,6 +76,18 @@ export function MobileNav() {
               <UserRound size={16} />
               Profile &amp; security
             </Link>
+            <button
+              role="menuitem"
+              type="button"
+              onClick={() => {
+                setMoreOpen(false);
+                signOut({ redirectUrl: '/sign-in' });
+              }}
+              className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-xs font-medium text-loss transition-colors hover:bg-loss-bg"
+            >
+              <LogOut size={16} />
+              Log out
+            </button>
           </div>
         )}
         <button
