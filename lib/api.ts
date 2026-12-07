@@ -127,7 +127,16 @@ export interface Partner {
 
 export type JobStatus = 'pending' | 'picked_up' | 'delivered' | 'failed' | 'cancelled';
 export type PaymentMode = 'cash' | 'transfer';
+export type PaymentPurpose = 'office_fee' | 'partner' | 'sublet' | 'park_waybill';
 export type ExpenseOwner = 'rider' | 'client' | 'office';
+
+export interface PaymentDetails {
+  mode: PaymentMode;
+  bank_name?: string;
+  note?: string;
+  reference?: string;
+  paid_at?: string;
+}
 
 export interface Job {
   id: number;
@@ -166,8 +175,10 @@ export interface JobDetail extends Job {
 export interface Payment {
   id: number;
   job_id: number;
+  transaction_id?: number | string | null;
   type: 'payment' | 'refund';
   amount: number;
+  purpose: PaymentPurpose | null;
   mode: PaymentMode;
   bank_name: string | null;
   note: string | null;
@@ -203,7 +214,7 @@ export interface DailyReport {
   officeFees: number;
   subletFees: number;
   partnerAndWaybillFees: number;
-  paymentsReceived: number;
+  officeFeeNetReceived: number;
   refundsIssued: number;
   expenses: number;
 }
@@ -289,6 +300,8 @@ export const jobsApi = {
     api.get<{ data: Payment[] }>(`/jobs/${id}/payments`).then(r => r.data.data),
   addPayment: (id: number, body: Record<string, unknown>) =>
     api.post<{ data: Payment }>(`/jobs/${id}/payments`, body).then(r => r.data.data),
+  settlePayments: (id: number, body: PaymentDetails) =>
+    api.post<unknown>(`/jobs/${id}/payments/settle`, body).then(r => r.data),
   addRefund: (id: number, body: Record<string, unknown>) =>
     api.post<{ data: Payment }>(`/jobs/${id}/refunds`, body).then(r => r.data.data),
 };

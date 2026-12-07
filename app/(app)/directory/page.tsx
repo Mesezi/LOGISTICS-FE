@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useDebouncedValue } from '@/lib/useDebouncedValue';
 import { Search, Plus, Users, Bike, Trash2, LoaderCircle, Handshake } from 'lucide-react';
 import { clientsApi, partnersApi, ridersApi, type Client, type Partner } from '@/lib/api';
 import { fmtDate } from '@/lib/utils';
@@ -54,14 +55,17 @@ function ClientsTab() {
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
   const [query, setQuery] = useState('');
+  const debouncedQuery = useDebouncedValue(query.trim());
+  const searchPending = query.trim() !== debouncedQuery;
   const [modal, setModal] = useState(false);
   const [editClient, setEditClient] = useState<{
     id?: number; name: string; phone: string; notes: string;
   } | null>(null);
 
   const { data, isLoading } = useQuery({
-    queryKey: ['clients', { query, page }],
-    queryFn: () => clientsApi.list({ query: query || undefined, page, limit: 20 }),
+    queryKey: ['clients', { query: debouncedQuery, page }],
+    queryFn: () => clientsApi.list({ query: debouncedQuery || undefined, page, limit: 20 }),
+    enabled: !searchPending,
   });
 
   const saveMutation = useMutation({
@@ -92,15 +96,15 @@ function ClientsTab() {
         </Button>
       </div>
 
-      {isLoading ? (
+      {isLoading || searchPending ? (
         <div className="space-y-2">
           {[...Array(5)].map((_, i) => <Skeleton key={i} className="h-16 rounded-xl" />)}
         </div>
       ) : (data?.data ?? []).length === 0 ? (
         <EmptyState
           icon={Users}
-          title="No clients yet"
-          description="Add your first client to get started."
+          title={query.trim() ? 'No matching clients' : 'No clients yet'}
+          description={query.trim() ? 'Try another search.' : 'Add your first client to get started.'}
           action={<Button size="sm" icon={<Plus size={16} strokeWidth={1.75} />} onClick={openNew}>Add Client</Button>}
         />
       ) : (
@@ -162,13 +166,16 @@ function RidersTab() {
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
   const [query, setQuery] = useState('');
+  const debouncedQuery = useDebouncedValue(query.trim());
+  const searchPending = query.trim() !== debouncedQuery;
   const [modal, setModal] = useState(false);
   const [newRider, setNewRider] = useState({ name: '', phone: '' });
   const [deleteRider, setDeleteRider] = useState<{ id: number; name: string } | null>(null);
 
   const { data, isLoading } = useQuery({
-    queryKey: ['riders', { query, page }],
-    queryFn: () => ridersApi.list({ query: query || undefined, page, limit: 20 }),
+    queryKey: ['riders', { query: debouncedQuery, page }],
+    queryFn: () => ridersApi.list({ query: debouncedQuery || undefined, page, limit: 20 }),
+    enabled: !searchPending,
   });
 
   const createMutation = useMutation({
@@ -210,15 +217,15 @@ function RidersTab() {
         </Button>
       </div>
 
-      {isLoading ? (
+      {isLoading || searchPending ? (
         <div className="space-y-2">
           {[...Array(5)].map((_, i) => <Skeleton key={i} className="h-16 rounded-xl" />)}
         </div>
       ) : (data?.data ?? []).length === 0 ? (
         <EmptyState
           icon={Bike}
-          title="No riders yet"
-          description="Add a rider to start assigning jobs."
+          title={query.trim() ? 'No matching riders' : 'No riders yet'}
+          description={query.trim() ? 'Try another search.' : 'Add a rider to start assigning jobs.'}
           action={<Button size="sm" icon={<Plus size={16} strokeWidth={1.75} />} onClick={() => setModal(true)}>Add Rider</Button>}
         />
       ) : (
@@ -330,6 +337,8 @@ function PartnersTab() {
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
   const [query, setQuery] = useState('');
+  const debouncedQuery = useDebouncedValue(query.trim());
+  const searchPending = query.trim() !== debouncedQuery;
   const [modal, setModal] = useState(false);
   const [partnerForm, setPartnerForm] = useState<{
     id?: number;
@@ -340,8 +349,9 @@ function PartnersTab() {
   } | null>(null);
 
   const { data, isLoading } = useQuery({
-    queryKey: ['partners', { query, page }],
-    queryFn: () => partnersApi.list({ query: query || undefined, page, limit: 20 }),
+    queryKey: ['partners', { query: debouncedQuery, page }],
+    queryFn: () => partnersApi.list({ query: debouncedQuery || undefined, page, limit: 20 }),
+    enabled: !searchPending,
   });
 
   const saveMutation = useMutation({
@@ -414,7 +424,7 @@ function PartnersTab() {
         </Button>
       </div>
 
-      {isLoading ? (
+      {isLoading || searchPending ? (
         <div className="space-y-2">
           {[...Array(5)].map((_, index) => <Skeleton key={index} className="h-16 rounded-xl" />)}
         </div>

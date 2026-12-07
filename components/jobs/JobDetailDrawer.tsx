@@ -7,20 +7,62 @@ import {
   MoreHorizontal, Trash2, Pencil, Check, MapPin,
   ArrowRightLeft, Handshake, ParkingCircle, CircleAlert, Plus,
 } from 'lucide-react';
-import { jobsApi, paymentsApi, expensesApi, searchApi, type Payment, type Expense, type JobDetail, type JobStatus } from '@/lib/api';
+import { jobsApi, paymentsApi, expensesApi, searchApi, type Payment, type PaymentDetails, type PaymentPurpose, type Expense, type JobDetail, type JobStatus } from '@/lib/api';
 import { useUIStore } from '@/store/ui';
 import { Drawer } from '@/components/ui/Drawer';
 import { Badge } from '@/components/ui/Badge';
 import { Input } from '@/components/ui/Input';
+import { Select } from '@/components/ui/Select';
 import { Autocomplete } from '@/components/ui/Autocomplete';
 import { ConfirmModal, Modal } from '@/components/ui/Modal';
 import { MoneyBar } from '@/components/ui/MoneyBar';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { fmt, fmtDate, fmtDateTime, statusColors } from '@/lib/utils';
 import { cls } from '@/lib/utils';
+import { useToday } from '@/lib/useToday';
 
 /* ── Types ──────────────────────────────────────────────────────────────────── */
 type Tab = 'details' | 'record' | 'transactions' | 'expenses';
+type PaymentPurposeChoice = PaymentPurpose | 'all';
+const paymentPurposes: { value: PaymentPurpose; label: string }[] = [
+  { value: 'office_fee', label: 'Office fee' },
+  { value: 'partner', label: 'Partner' },
+  { value: 'sublet', label: 'Sublet' },
+  { value: 'park_waybill', label: 'Park / waybill' },
+];
+const paymentPurposeOptions = [
+  { value: 'all', label: 'All' },
+  ...paymentPurposes,
+];
+
+function purposeAmount(job: JobDetail, purpose: PaymentPurpose): number {
+  switch (purpose) {
+    case 'office_fee': return job.office_fee;
+    case 'partner': return job.partner_amount;
+    case 'sublet': return job.sublet_amount;
+    case 'park_waybill': return job.park_waybill;
+  }
+}
+
+function purposePaymentTotals(job: JobDetail, purpose: PaymentPurpose) {
+  return job.payments.reduce(
+    (totals, payment) => {
+      if (payment.purpose === purpose) totals[payment.type] += payment.amount;
+      return totals;
+    },
+    { payment: 0, refund: 0 },
+  );
+}
+
+function purposePaymentBalance(job: JobDetail, purpose: PaymentPurpose): number {
+  const totals = purposePaymentTotals(job, purpose);
+  return Math.max(0, purposeAmount(job, purpose) - totals.payment + totals.refund);
+}
+
+function purposeRefundBalance(job: JobDetail, purpose: PaymentPurpose): number {
+  const totals = purposePaymentTotals(job, purpose);
+  return Math.max(0, totals.payment - totals.refund);
+}
 
 /* ── Main component ─────────────────────────────────────────────────────────── */
 export function JobDetailDrawer() {
@@ -33,20 +75,24 @@ export function JobDetailDrawer() {
   const setTab = (t: Tab) => setTabState({ jobId: viewingJobId, tab: t });
 
   /* payment form state */
-  const [payType,       setPayType]       = useState<'payment' | 'refund'>('payment');
+  const [paymentPurpose, setPaymentPurpose] = useState<PaymentPurposeChoice>('office_fee');
+  const [purpose,       setPurpose]       = useState<PaymentPurpose>('office_fee');
   const [amountState,   setAmountState]   = useState<{ jobId: number | null; value: string | null }>({ jobId: null, value: null });
   const rawAmount = amountState.jobId === viewingJobId ? amountState.value : null;
   const setRawAmount = (v: string | null) => setAmountState({ jobId: viewingJobId, value: v });
-
+  const today = useToday();
   const [mode,          setMode]          = useState<'cash' | 'transfer'>('cash');
   const [bankName,      setBankName]      = useState('');
+  const [reference,     setReference]     = useState('');
   const [note,          setNote]          = useState('');
+  const [paidAt,        setPaidAt]        = useState('');
   const [payLoading,    setPayLoading]    = useState(false);
   const [payError,      setPayError]      = useState('');
   const [cancelConfirm, setCancelConfirm] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [menuOpen,      setMenuOpen]      = useState(false);
   const [refundOpen,    setRefundOpen]    = useState(false);
+  const [settlementConfirmOpen, setSettlementConfirmOpen] = useState(false);
   const { data: job, isLoading } = useQuery({
     queryKey: ['job', viewingJobId],
     queryFn: () => jobsApi.get(viewingJobId!),
@@ -90,32 +136,106 @@ export function JobDetailDrawer() {
     },
   });
 
+  const purposeMutation = useMutation({
+    mutationFn: ({ id, purpose: nextPurpose }: { id: number; purpose: PaymentPurpose }) =>
+      paymentsApi.update(id, { purpose: nextPurpose }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['job', viewingJobId] });
+      qc.invalidateQueries({ queryKey: ['reports'] });
+    },
+  });
+
+  const hasUnassignedPayments = !!job?.payments.some((payment) => payment.purpose == null);
+  const settlementBreakdown = job
+    ? paymentPurposes
+        .map((item) => ({
+          purpose: item.value,
+          label: item.label,
+          amount: purposePaymentBalance(job, item.value),
+        }))
+        .filter((item) => item.amount > 0)
+    : [];
+  const settlementTotal = settlementBreakdown.reduce((total, item) => total + item.amount, 0);
+
   async function submitPayment(type: 'payment' | 'refund', overrideAmount?: string) {
     if (!job) return;
+    const selectedPurpose = type === 'payment' ? paymentPurpose : purpose;
+    if (selectedPurpose === 'all') return;
     const finalAmount = overrideAmount ?? rawAmount ??
-      String(type === 'payment' ? job.debt : job.received);
-    if (!finalAmount || Number(finalAmount) <= 0) return;
+      String(type === 'payment'
+        ? purposePaymentBalance(job, selectedPurpose)
+        : purposeRefundBalance(job, purpose));
+    const balance = type === 'payment'
+      ? purposePaymentBalance(job, selectedPurpose)
+      : purposeRefundBalance(job, purpose);
+    if (
+      hasUnassignedPayments ||
+      !finalAmount ||
+      !Number.isInteger(Number(finalAmount)) ||
+      Number(finalAmount) <= 0 ||
+      Number(finalAmount) > balance
+    ) return;
+
     setPayLoading(true);
     setPayError('');
     try {
-      const body: Record<string, unknown> = { amount: Number(finalAmount), mode };
+      const body: Record<string, unknown> = {
+        amount: Number(finalAmount),
+        mode,
+        purpose: selectedPurpose,
+      };
       if (mode === 'transfer') body.bank_name = bankName;
       if (note) body.note = note;
+      if (reference.trim()) body.reference = reference.trim();
+      if (paidAt || today) body.paid_at = paidAt || today;
       if (type === 'payment') await jobsApi.addPayment(job.id, body);
-      else                    await jobsApi.addRefund(job.id, body);
+      else await jobsApi.addRefund(job.id, body);
       qc.invalidateQueries({ queryKey: ['job', viewingJobId] });
       qc.invalidateQueries({ queryKey: ['reports'] });
       qc.invalidateQueries({ queryKey: ['jobs'] });
       setRawAmount(null);
       setNote('');
       setBankName('');
+      setReference('');
+      setPaidAt('');
       setMode('cash');
       setTab('transactions');
-      if (type === 'refund') { setPayType('payment'); setRefundOpen(false); }
+      if (type === 'refund') setRefundOpen(false);
     } catch (e: unknown) {
       const msg = (e as { response?: { data?: { message?: string } } })
         ?.response?.data?.message;
       setPayError(msg ?? 'Something went wrong. Please try again.');
+    } finally {
+      setPayLoading(false);
+    }
+  }
+
+  async function submitSettlement() {
+    if (!job || hasUnassignedPayments) return;
+    const body: PaymentDetails = { mode };
+    if (mode === 'transfer') body.bank_name = bankName;
+    if (note.trim()) body.note = note.trim();
+    if (reference.trim()) body.reference = reference.trim();
+    if (paidAt || today) body.paid_at = paidAt || today;
+
+    setPayLoading(true);
+    setPayError('');
+    try {
+      await jobsApi.settlePayments(job.id, body);
+      qc.invalidateQueries({ queryKey: ['job', viewingJobId] });
+      qc.invalidateQueries({ queryKey: ['reports'] });
+      qc.invalidateQueries({ queryKey: ['jobs'] });
+      setSettlementConfirmOpen(false);
+      setNote('');
+      setBankName('');
+      setReference('');
+      setPaidAt('');
+      setMode('cash');
+      setTab('transactions');
+    } catch (e: unknown) {
+      const msg = (e as { response?: { data?: { message?: string } } })
+        ?.response?.data?.message;
+      setPayError(msg ?? 'Could not settle the remaining balance. Please try again.');
     } finally {
       setPayLoading(false);
     }
@@ -194,8 +314,7 @@ export function JobDetailDrawer() {
                           icon={<RotateCcw size={15} strokeWidth={1.75} />}
                           label="Record refund"
                           onClick={() => {
-                            setPayType('refund');
-                            setRawAmount(String(job.received));
+                            setRawAmount(null);
                             setMenuOpen(false);
                             setRefundOpen(true);
                           }}
@@ -241,16 +360,34 @@ export function JobDetailDrawer() {
                 setBankName={setBankName}
                 note={note}
                 setNote={setNote}
+                purpose={paymentPurpose}
+                setPurpose={(nextPurpose) => { setPaymentPurpose(nextPurpose); setRawAmount(null); }}
+                reference={reference}
+                setReference={setReference}
+                paidAt={paidAt}
+                setPaidAt={setPaidAt}
+                today={today}
+                hasUnassignedPayments={hasUnassignedPayments}
                 payLoading={payLoading}
                 payError={payError}
                 onSubmit={(amt) => submitPayment('payment', amt)}
-                onRefundClick={() => { setPayType('refund'); setRawAmount(String(job.received)); setRefundOpen(true); }}
+                onSettleRequest={() => {
+                  setPayError('');
+                  setSettlementConfirmOpen(true);
+                }}
+                onRefundClick={() => { setRawAmount(null); setRefundOpen(true); }}
               />
             )}
             {tab === 'transactions' && (
               <TransactionsPanel
                 payments={job.payments}
                 onDelete={(id) => deletePaymentMutation.mutate(id)}
+                onAssignPurpose={(id, nextPurpose) => purposeMutation.mutate({ id, purpose: nextPurpose })}
+                assigningPaymentId={purposeMutation.isPending ? purposeMutation.variables?.id ?? null : null}
+                assignmentError={purposeMutation.isError
+                  ? (purposeMutation.error as { response?: { data?: { message?: string } } })?.response?.data?.message
+                    ?? 'Could not assign a purpose. Please try again.'
+                  : ''}
               />
             )}
             {tab === 'expenses' && <JobExpensesPanel key={job.id} job={job} />}
@@ -272,10 +409,78 @@ export function JobDetailDrawer() {
           setBankName={setBankName}
           note={note}
           setNote={setNote}
+          purpose={purpose}
+          setPurpose={(nextPurpose) => { setPurpose(nextPurpose); setRawAmount(null); }}
+          reference={reference}
+          setReference={setReference}
+          paidAt={paidAt}
+          setPaidAt={setPaidAt}
+          today={today}
+          hasUnassignedPayments={hasUnassignedPayments}
           payLoading={payLoading}
           payError={payError}
           onSubmit={() => submitPayment('refund')}
         />
+      )}
+
+      {job && (
+        <Modal
+          open={settlementConfirmOpen}
+          onClose={() => {
+            setSettlementConfirmOpen(false);
+            setPayError('');
+          }}
+          title="Pay all remaining balances?"
+          size="sm"
+        >
+          <div className="space-y-4">
+            <p className="text-sm leading-relaxed text-ink-muted">
+              The backend will recalculate these balances when you confirm. This breakdown is an estimate based on the latest job data.
+            </p>
+            <div className="divide-y divide-border rounded-lg border border-border bg-page px-3">
+              {settlementBreakdown.map((item) => (
+                <div key={item.purpose} className="flex items-center justify-between gap-3 py-2.5 text-sm">
+                  <span className="text-ink-muted">{item.label}</span>
+                  <span className="tabular font-semibold text-ink">{fmt(item.amount)}</span>
+                </div>
+              ))}
+              <div className="flex items-center justify-between gap-3 py-3 text-sm font-semibold">
+                <span>Total to settle</span>
+                <span className="tabular">{fmt(settlementTotal)}</span>
+              </div>
+            </div>
+            <p className="text-xs text-ink-muted">
+              {mode === 'transfer' ? `Transfer · ${bankName}` : 'Cash'}
+              {reference.trim() ? ` · Ref: ${reference.trim()}` : ''}
+              {(paidAt || today) ? ` · ${paidAt || today}` : ''}
+            </p>
+            {note.trim() && <p className="break-words text-xs text-ink-muted">Note: {note.trim()}</p>}
+            {payError && (
+              <p role="alert" className="rounded-lg bg-loss-bg px-3 py-2.5 text-sm text-loss">{payError}</p>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSettlementConfirmOpen(false);
+                  setPayError('');
+                }}
+                disabled={payLoading}
+                className="h-9 rounded-lg border border-border px-3 text-sm font-medium text-ink-muted disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => { void submitSettlement(); }}
+                disabled={payLoading || hasUnassignedPayments || settlementTotal <= 0 || (mode === 'transfer' && !bankName.trim())}
+                className="h-9 rounded-lg bg-brand px-3 text-sm font-semibold text-white disabled:pointer-events-none disabled:opacity-50"
+              >
+                {payLoading ? 'Saving…' : 'Pay all remaining'}
+              </button>
+            </div>
+          </div>
+        </Modal>
       )}
 
       <ConfirmModal
@@ -721,8 +926,12 @@ function RecordPanel({
   mode, setMode,
   bankName, setBankName,
   note, setNote,
+  purpose, setPurpose,
+  reference, setReference,
+  paidAt, setPaidAt, today,
+  hasUnassignedPayments,
   payLoading, payError,
-  onSubmit, onRefundClick,
+  onSubmit, onSettleRequest, onRefundClick,
 }: {
   job: JobDetail;
   rawAmount: string | null;
@@ -733,14 +942,35 @@ function RecordPanel({
   setBankName: (v: string) => void;
   note: string;
   setNote: (v: string) => void;
+  purpose: PaymentPurposeChoice;
+  setPurpose: (purpose: PaymentPurposeChoice) => void;
+  reference: string;
+  setReference: (value: string) => void;
+  paidAt: string;
+  setPaidAt: (value: string) => void;
+  today: string;
+  hasUnassignedPayments: boolean;
   payLoading: boolean;
   payError: string;
   onSubmit: (amount?: string) => void;
+  onSettleRequest: () => void;
   onRefundClick: () => void;
 }) {
-  const displayAmount = rawAmount ?? String(job.debt);
+  const isAllPurpose = purpose === 'all';
+  const balance = isAllPurpose ? 0 : purposePaymentBalance(job, purpose);
+  const displayAmount = rawAmount ?? String(balance);
   const numAmount     = Number(displayAmount);
-  const isValid       = numAmount > 0 && numAmount <= job.debt;
+  const settlementBreakdown = paymentPurposes
+    .map((item) => ({
+      purpose: item.value,
+      label: item.label,
+      amount: purposePaymentBalance(job, item.value),
+    }))
+    .filter((item) => item.amount > 0);
+  const settlementTotal = settlementBreakdown.reduce((total, item) => total + item.amount, 0);
+  const isValid = isAllPurpose
+    ? settlementTotal > 0
+    : Number.isInteger(numAmount) && numAmount > 0 && numAmount <= balance;
 
   if (job.status === 'cancelled') {
     return (
@@ -788,7 +1018,11 @@ function RecordPanel({
       </div>
 
       <form
-        onSubmit={(e) => { e.preventDefault(); onSubmit(rawAmount ?? String(job.debt)); }}
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (isAllPurpose) onSettleRequest();
+          else onSubmit(rawAmount ?? String(balance));
+        }}
         className="space-y-4 rounded-xl border border-border bg-card p-4"
       >
         {payError && (
@@ -798,44 +1032,81 @@ function RecordPanel({
           </div>
         )}
 
-        {/* Amount input */}
-        <div className="space-y-2">
-          <label className="block text-[13px] font-medium text-ink-muted">
-            Amount (₦)
-          </label>
-          <div className="flex h-12 overflow-hidden rounded-[10px] border not-focus-within:border-border focus-within:border-brand focus-within:ring-2 focus-within:ring-brand/15 transition-colors">
-            <span className="flex items-center bg-page pl-3.5 pr-2 text-sm font-medium text-ink-muted select-none">
-              ₦
-            </span>
-            <input
-              type="number"
-              inputMode="decimal"
-              min={1}
-              max={job.debt}
-              value={displayAmount}
-              onChange={(e) => setRawAmount(e.target.value)}
-              className="h-full min-w-0 flex-1 bg-transparent pr-3 text-base font-semibold text-ink outline-none tabular"
-              aria-label="Payment amount"
-            />
+        {hasUnassignedPayments && (
+          <p role="status" className="rounded-lg border border-border bg-page px-3 py-2.5 text-xs text-ink-muted">
+            Assign a purpose to older transactions in Payment history before recording categorized payments or refunds.
+          </p>
+        )}
+
+        <Select
+          label="Payment purpose"
+          value={purpose}
+          onChange={(event) => {
+            if (event.target.value === 'all') {
+              setPurpose('all');
+              return;
+            }
+            const selected = paymentPurposes.find((item) => item.value === event.target.value);
+            if (selected) setPurpose(selected.value);
+          }}
+          options={paymentPurposeOptions}
+        />
+
+        {isAllPurpose ? (
+          <div className="space-y-3">
+            <p className="text-xs text-ink-muted hidden ">
+              Settle all remaining balances in one payment. The backend recalculates the amounts when you confirm.
+            </p>
+            <div className="divide-y divide-border rounded-lg border border-border bg-page px-3">
+              {settlementBreakdown.length > 0 ? settlementBreakdown.map((item) => (
+                <div key={item.purpose} className="flex items-center justify-between gap-3 py-2.5 text-sm">
+                  <span className="text-ink-muted">{item.label}</span>
+                  <span className="tabular font-semibold text-ink">{fmt(item.amount)}</span>
+                </div>
+              )) : (
+                <p className="py-3 text-sm text-ink-muted">There are no outstanding purpose balances.</p>
+              )}
+              <div className="flex items-center justify-between gap-3 py-3 text-sm font-semibold">
+                <span>Total to settle</span>
+                <span className="tabular">{fmt(settlementTotal)}</span>
+              </div>
+            </div>
           </div>
-          {/* Quick-fill chips */}
-          <div className="flex gap-2">
-            <QuickFill
-              label="Full balance"
-              value={fmt(job.debt)}
-              onClick={() => setRawAmount(String(job.debt))}
-              active={rawAmount === String(job.debt) || rawAmount === null}
-            />
-            {job.debt > 1 && (
-              <QuickFill
-                label="Half"
-                value={fmt(Math.floor(job.debt / 2))}
-                onClick={() => setRawAmount(String(Math.max(1, Math.floor(job.debt / 2))))}
-                active={rawAmount === String(Math.max(1, Math.floor(job.debt / 2)))}
+        ) : (
+          <div className="space-y-2">
+            <label className="block text-[13px] font-medium text-ink-muted">Amount (₦)</label>
+            <p className="text-xs text-ink-muted">Remaining for this purpose: <span className="font-semibold tabular text-ink">{fmt(balance)}</span></p>
+            <div className="flex h-12 overflow-hidden rounded-[10px] border not-focus-within:border-border focus-within:border-brand focus-within:ring-2 focus-within:ring-brand/15 transition-colors">
+              <span className="flex items-center bg-page pl-3.5 pr-2 text-sm font-medium text-ink-muted select-none">₦</span>
+              <input
+                type="number"
+                inputMode="decimal"
+                min={1}
+                max={balance}
+                value={displayAmount}
+                onChange={(e) => setRawAmount(e.target.value)}
+                className="h-full min-w-0 flex-1 bg-transparent pr-3 text-base font-semibold text-ink outline-none tabular"
+                aria-label="Payment amount"
               />
-            )}
+            </div>
+            <div className="flex gap-2">
+              <QuickFill
+                label="Full balance"
+                value={fmt(balance)}
+                onClick={() => setRawAmount(String(balance))}
+                active={rawAmount === String(balance) || rawAmount === null}
+              />
+              {balance > 1 && (
+                <QuickFill
+                  label="Half"
+                  value={fmt(Math.floor(balance / 2))}
+                  onClick={() => setRawAmount(String(Math.max(1, Math.floor(balance / 2))))}
+                  active={rawAmount === String(Math.max(1, Math.floor(balance / 2)))}
+                />
+              )}
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Payment mode toggle */}
         <div className="space-y-1.5">
@@ -868,16 +1139,34 @@ function RecordPanel({
         )}
 
         <Input
-          label="Note (optional)"
-          placeholder="Reference number, context…"
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
+          label="Paid at"
+          type="date"
+          value={paidAt || today}
+          onChange={(event) => setPaidAt(event.target.value)}
         />
+
+        <Input
+          label="Transaction reference (optional)"
+          placeholder="Reuse this for receipt splits"
+          value={reference}
+          onChange={(event) => setReference(event.target.value)}
+        />
+
+        <label className="block">
+          <span className="mb-1.5 block text-[13px] font-medium text-ink-muted">Note (optional)</span>
+          <textarea
+            rows={3}
+            placeholder="Additional context…"
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+            className="w-full min-w-0 resize-y rounded-[10px] border border-border bg-card px-3.5 py-2.5 text-sm text-ink outline-none focus:border-brand focus:ring-2 focus:ring-brand/20"
+          />
+        </label>
 
         {/* Submit */}
         <button
           type="submit"
-          disabled={!isValid || payLoading || (mode === 'transfer' && !bankName.trim())}
+          disabled={!isValid || hasUnassignedPayments || payLoading || (mode === 'transfer' && !bankName.trim())}
           className={cls(
             'flex h-12 w-full items-center justify-center gap-2 rounded-[10px] text-sm font-semibold text-white transition-colors',
             'bg-ink-dark hover:bg-[#1f1f1f]',
@@ -887,7 +1176,9 @@ function RecordPanel({
         >
           {payLoading
             ? 'Recording…'
-            : `Record ${fmt(isValid ? numAmount : job.debt)} ${mode}`}
+            : isAllPurpose
+              ? `Pay all remaining ${fmt(settlementTotal)}`
+              : `Record ${fmt(isValid ? numAmount : balance)} ${mode}`}
         </button>
       </form>
     </div>
@@ -898,9 +1189,15 @@ function RecordPanel({
 function TransactionsPanel({
   payments,
   onDelete,
+  onAssignPurpose,
+  assigningPaymentId,
+  assignmentError,
 }: {
   payments: Payment[];
   onDelete: (id: number) => void;
+  onAssignPurpose: (id: number, purpose: PaymentPurpose) => void;
+  assigningPaymentId: number | null;
+  assignmentError: string;
 }) {
   if (payments.length === 0) {
     return (
@@ -919,20 +1216,32 @@ function TransactionsPanel({
     (a, b) =>
       new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
   );
+  const groupedPayments = new Map<string, Payment[]>();
+  for (const payment of sorted) {
+    const key = payment.transaction_id == null
+      ? `payment:${payment.id}`
+      : `transaction:${payment.transaction_id}`;
+    const group = groupedPayments.get(key);
+    if (group) group.push(payment);
+    else groupedPayments.set(key, [payment]);
+  }
 
   return (
     <div className="space-y-2">
-      {sorted.map((p) => {
-        const isRefund = p.type === 'refund';
-        const ModeIcon = p.mode === 'transfer' ? Landmark : Banknote;
+      {assignmentError && (
+        <p role="alert" className="rounded-lg bg-loss-bg px-3 py-2.5 text-sm text-loss">{assignmentError}</p>
+      )}
+      {Array.from(groupedPayments.entries()).map(([key, transactionPayments]) => {
+        const firstPayment = transactionPayments[0]!;
+        const isRefund = firstPayment.type === 'refund';
+        const ModeIcon = firstPayment.mode === 'transfer' ? Landmark : Banknote;
         return (
           <div
-            key={p.id}
-            className="flex items-center gap-3 rounded-xl border border-border bg-card px-3.5 py-3"
+            key={key}
+            className="flex items-start gap-3 rounded-xl border border-border bg-card px-3.5 py-3"
           >
-            {/* Icon */}
             <div className={cls(
-              'flex h-9 w-9 shrink-0 items-center justify-center rounded-full',
+              'mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full',
               isRefund ? 'bg-loss-bg' : 'bg-success-bg',
             )}>
               {isRefund
@@ -941,34 +1250,68 @@ function TransactionsPanel({
               }
             </div>
 
-            {/* Amount + meta */}
             <div className="min-w-0 flex-1">
-              <p className={cls(
-                'tabular text-sm font-semibold',
-                isRefund ? 'text-loss' : 'text-success-text',
-              )}>
-                {isRefund ? '−' : '+'}{fmt(p.amount)}
-              </p>
-              <p className="mt-0.5 truncate text-[11px] text-ink-muted">
-                {p.mode.charAt(0).toUpperCase() + p.mode.slice(1)}
-                {p.bank_name ? ` · ${p.bank_name}` : ''}
-                {p.note      ? ` · ${p.note}`      : ''}
-              </p>
-            </div>
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-ink">
+                    {isRefund ? 'Refund' : 'Payment'}
+                    {transactionPayments.length > 1 ? ` · ${transactionPayments.length} purpose amounts` : ''}
+                  </p>
+                  <p className="mt-0.5 truncate text-[11px] text-ink-muted">
+                    {firstPayment.mode.charAt(0).toUpperCase() + firstPayment.mode.slice(1)}
+                    {firstPayment.bank_name ? ` · ${firstPayment.bank_name}` : ''}
+                    {firstPayment.note ? ` · ${firstPayment.note}` : ''}
+                    {firstPayment.reference ? ` · Ref: ${firstPayment.reference}` : ''}
+                  </p>
+                </div>
+                <span className="shrink-0 text-[11px] tabular text-ink-muted">
+                  {firstPayment.paid_at ? fmtDate(firstPayment.paid_at) : fmtDateTime(firstPayment.created_at)}
+                </span>
+              </div>
 
-            {/* Date + delete */}
-            <div className="flex shrink-0 flex-col items-end gap-1">
-              <span className="text-[11px] tabular text-ink-muted">
-                {p.paid_at ? fmtDate(p.paid_at) : fmtDateTime(p.created_at)}
-              </span>
-              <button
-                type="button"
-                onClick={() => onDelete(p.id)}
-                className="rounded-lg p-1 text-ink-grey transition-colors hover:bg-loss-bg hover:text-loss"
-                aria-label="Delete transaction"
-              >
-                <Trash2 size={13} strokeWidth={1.75} />
-              </button>
+              <div className="mt-2 divide-y divide-border">
+                {transactionPayments.map((payment) => (
+                  <div key={payment.id} className="flex items-start justify-between gap-3 py-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-ink">
+                        {payment.purpose
+                          ? paymentPurposes.find((item) => item.value === payment.purpose)?.label ?? payment.purpose
+                          : 'Unassigned'}
+                      </p>
+                      {payment.purpose == null && (
+                        <Select
+                          aria-label={`Assign purpose for payment ${payment.id}`}
+                          value=""
+                          placeholder="Assign purpose"
+                          options={paymentPurposes}
+                          disabled={assigningPaymentId === payment.id}
+                          onChange={(event) => {
+                            const selected = paymentPurposes.find((item) => item.value === event.target.value);
+                            if (selected) onAssignPurpose(payment.id, selected.value);
+                          }}
+                          className="mt-1.5 max-w-48 py-1.5 text-xs"
+                        />
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <span className={cls(
+                        'tabular text-sm font-semibold',
+                        payment.type === 'refund' ? 'text-loss' : 'text-success-text',
+                      )}>
+                        {payment.type === 'refund' ? '−' : '+'}{fmt(payment.amount)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onDelete(payment.id)}
+                        className="rounded-lg p-1 text-ink-grey transition-colors hover:bg-loss-bg hover:text-loss"
+                        aria-label={`Delete payment ${payment.id}`}
+                      >
+                        <Trash2 size={13} strokeWidth={1.75} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
         );
@@ -984,6 +1327,10 @@ function RefundModal({
   mode, setMode,
   bankName, setBankName,
   note, setNote,
+  purpose, setPurpose,
+  reference, setReference,
+  paidAt, setPaidAt, today,
+  hasUnassignedPayments,
   payLoading, payError,
   onSubmit,
 }: {
@@ -998,13 +1345,22 @@ function RefundModal({
   setBankName: (v: string) => void;
   note: string;
   setNote: (v: string) => void;
+  purpose: PaymentPurpose;
+  setPurpose: (purpose: PaymentPurpose) => void;
+  reference: string;
+  setReference: (value: string) => void;
+  paidAt: string;
+  setPaidAt: (value: string) => void;
+  today: string;
+  hasUnassignedPayments: boolean;
   payLoading: boolean;
   payError: string;
   onSubmit: () => void;
 }) {
-  const displayAmount = rawAmount ?? String(job.received);
+  const balance = purposeRefundBalance(job, purpose);
+  const displayAmount = rawAmount ?? String(balance);
   const numAmount     = Number(displayAmount);
-  const isValid       = numAmount > 0 && numAmount <= job.received;
+  const isValid       = Number.isInteger(numAmount) && numAmount > 0 && numAmount <= balance;
 
   return (
     <Modal open={open} onClose={onClose} title="Record refund" size="sm">
@@ -1016,23 +1372,40 @@ function RefundModal({
           </div>
         )}
 
+        {hasUnassignedPayments && (
+          <p role="status" className="rounded-lg border border-border bg-page px-3 py-2.5 text-xs text-ink-muted">
+            Assign a purpose to older transactions in Payment history before recording categorized payments or refunds.
+          </p>
+        )}
+
+        <Select
+          label="Purpose"
+          value={purpose}
+          onChange={(event) => {
+            const selected = paymentPurposes.find((item) => item.value === event.target.value);
+            if (selected) setPurpose(selected.value);
+          }}
+          options={paymentPurposes}
+        />
+
         <div className="space-y-2">
           <label className="block text-[13px] font-medium text-ink-muted">Amount (₦)</label>
+          <p className="text-xs text-ink-muted">Refundable for this purpose: <span className="font-semibold tabular text-ink">{fmt(balance)}</span></p>
           <div className="flex h-12 overflow-hidden rounded-[10px] border not-focus-within:border-border focus-within:border-brand focus-within:ring-2 focus-within:ring-brand/15 transition-colors">
             <span className="flex items-center bg-page pl-3.5 pr-2 text-sm font-medium text-ink-muted select-none">₦</span>
             <input
               type="number"
               inputMode="decimal"
               min={1}
-              max={job.received}
+              max={balance}
               value={displayAmount}
               onChange={(e) => setRawAmount(e.target.value)}
               className="h-full min-w-0 flex-1 bg-transparent pr-3 text-base font-semibold text-ink outline-none tabular"
             />
           </div>
           <div className="flex gap-2">
-            <QuickFill label="Full" value={fmt(job.received)} onClick={() => setRawAmount(String(job.received))} active={rawAmount === String(job.received) || rawAmount === null} />
-            {job.received > 1 && <QuickFill label="Half" value={fmt(Math.floor(job.received / 2))} onClick={() => setRawAmount(String(Math.max(1, Math.floor(job.received / 2))))} active={false} />}
+            <QuickFill label="Full" value={fmt(balance)} onClick={() => setRawAmount(String(balance))} active={rawAmount === String(balance) || rawAmount === null} />
+            {balance > 1 && <QuickFill label="Half" value={fmt(Math.floor(balance / 2))} onClick={() => setRawAmount(String(Math.max(1, Math.floor(balance / 2))))} active={false} />}
           </div>
         </div>
 
@@ -1048,18 +1421,32 @@ function RefundModal({
           <Autocomplete label="Bank" placeholder="Select bank" value={bankName} onChange={setBankName} onSearch={(q) => searchApi.banks(q)} />
         )}
 
+        <Input
+          label="Paid at"
+          type="date"
+          value={paidAt || today}
+          onChange={(e) => setPaidAt(e.target.value)}
+        />
+
+        <Input
+          label="Transaction reference (optional)"
+          placeholder="Receipt or transfer reference"
+          value={reference}
+          onChange={(e) => setReference(e.target.value)}
+        />
+
         <Input label="Note (optional)" placeholder="Reason for refund…" value={note} onChange={(e) => setNote(e.target.value)} />
 
         <button
           type="submit"
-          disabled={!isValid || payLoading || (mode === 'transfer' && !bankName.trim())}
+          disabled={!isValid || hasUnassignedPayments || payLoading || (mode === 'transfer' && !bankName.trim())}
           className={cls(
             'flex h-12 w-full items-center justify-center gap-2 rounded-[10px] text-sm font-semibold text-white transition-colors',
             'bg-loss hover:bg-red-700',
             'disabled:cursor-not-allowed disabled:opacity-50',
           )}
         >
-          {payLoading ? 'Recording…' : `Refund ${fmt(isValid ? numAmount : job.received)}`}
+          {payLoading ? 'Recording…' : `Refund ${fmt(isValid ? numAmount : balance)}`}
         </button>
       </form>
     </Modal>

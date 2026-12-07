@@ -524,6 +524,25 @@ List payments and refunds for a job, oldest paid date first.
 
 **Response:** `{ "data": [ ...payments ] }`
 
+### `POST /jobs/:id/payments/settle`
+
+Settle every outstanding purpose balance for a job. The backend recalculates each balance and creates the resulting payments atomically. The request contains payment details only; do not send `amount` or `purpose`.
+
+**Request**
+
+```json
+{
+  "mode": "transfer",
+  "bank_name": "Access Bank",
+  "reference": "TRX-12345",
+  "paid_at": "2026-12-07"
+}
+```
+
+The response includes the amounts recorded for each purpose. Payment rows created by one settlement share a `transaction_id`, allowing clients to display them as one transaction with a per-purpose breakdown.
+
+Payment rows with the same non-null `transaction_id` belong to one transaction. Older rows without a transaction ID should remain separate.
+
 ### `POST /jobs/:id/payments`
 
 **Request**
@@ -531,6 +550,7 @@ List payments and refunds for a job, oldest paid date first.
 ```json
 {
   "amount": 2000,
+  "purpose": "office_fee",
   "mode": "transfer",
   "bank_name": "Access Bank",
   "note": "POS transfer",
@@ -539,19 +559,21 @@ List payments and refunds for a job, oldest paid date first.
 }
 ```
 
-`amount` must be a positive integer and may not exceed the remaining job balance. `mode` is `cash` or `transfer`; `bank_name` is required for transfers. `note`, `reference`, and `paid_at` are optional.
+`purpose` is required and must be `office_fee`, `partner`, `sublet`, or `park_waybill`. `amount` must be a positive integer and may not exceed the remaining balance for that purpose (purpose fee minus payments plus refunds). `mode` is `cash` or `transfer`; `bank_name` is required for transfers. `note`, `reference`, and `paid_at` are optional. To split one receipt across purposes, create a payment for each purpose amount and reuse the same `reference`.
 
 **Response:** `{ "message": "Payment recorded successfully", "data": { ...payment } }`
 
 ### `POST /jobs/:id/refunds`
 
-Uses the same request shape as a payment. Refund amount cannot exceed the job's net received amount.
+Uses the same request shape as a payment, including required `purpose`. Partial refunds are allowed, up to the net amount received for that purpose.
+
+Existing payments or refunds with a null purpose must be classified before categorized payments/refunds or job fee changes can be made. Use `PATCH /payments/:id` with a purpose to classify an older record.
 
 **Response:** `{ "message": "Refund recorded successfully", "data": { ...refund } }`
 
 ### `PATCH /payments/:id`
 
-Update payment or refund fields (`amount`, `mode`, `bank_name`, `note`, `reference`, `paid_at`). The mode and bank-name rules and payment/refund totals are revalidated.
+Update payment or refund fields (`amount`, `purpose`, `mode`, `bank_name`, `note`, `reference`, `paid_at`). The mode and bank-name rules and payment/refund totals are revalidated. Legacy records can be assigned a purpose with this endpoint; the purpose may be null on older records.
 
 **Request example**
 
@@ -701,6 +723,8 @@ All reports are scoped to the current account. Optional `start_date` and `end_da
 
 `date` is optional and defaults to today's date in `Africa/Lagos`.
 
+`officeFeeNetReceived` is the net amount received against office fees after refunds.
+
 **Response**
 
 ```json
@@ -713,7 +737,7 @@ All reports are scoped to the current account. Optional `start_date` and `end_da
   "officeFees": 24000,
   "subletFees": 1000,
   "partnerAndWaybillFees": 500,
-  "paymentsReceived": 18000,
+  "officeFeeNetReceived": 17500,
   "refundsIssued": 500,
   "expenses": 3000
 }

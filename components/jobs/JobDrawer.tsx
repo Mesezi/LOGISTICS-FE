@@ -17,6 +17,7 @@ import { Autocomplete } from '@/components/ui/Autocomplete';
 import { MoneyBar } from '@/components/ui/MoneyBar';
 import { fmt } from '@/lib/utils';
 import { format } from 'date-fns';
+import { useDebouncedValue } from '@/lib/useDebouncedValue';
 
 const createJobSchema = (isEditing: boolean) => z.object({
   client_id:      z.string().optional(),
@@ -70,6 +71,8 @@ export function JobDrawer() {
   const [clientSearch, setClientSearch] = useState('');
   const [partnerSuggestionsOpen, setPartnerSuggestionsOpen] = useState(false);
   const [partnerSearch, setPartnerSearch] = useState('');
+  const debouncedClientSearch = useDebouncedValue(clientSearch.trim());
+  const debouncedPartnerSearch = useDebouncedValue(partnerSearch.trim());
 
   const { data: existingJob } = useQuery({
     queryKey: ['job', editingJobId],
@@ -82,9 +85,11 @@ export function JobDrawer() {
     isLoading: clientsLoading,
     isError: clientsError,
   } = useQuery({
-    queryKey: ['clients', 'search', clientSearch],
-    queryFn: () => clientsApi.list({ query: clientSearch, limit: 10 }),
-    enabled: clientSearch.trim().length > 0,
+    queryKey: ['clients', 'search', debouncedClientSearch],
+    queryFn: () => clientsApi.list({ query: debouncedClientSearch, limit: 10 }),
+    enabled: clientSuggestionsOpen &&
+      clientSearch.trim() === debouncedClientSearch &&
+      debouncedClientSearch.length > 0,
     staleTime: 30_000,
   });
 
@@ -98,13 +103,13 @@ export function JobDrawer() {
     isLoading: partnersLoading,
     isError: partnersError,
   } = useQuery({
-    queryKey: ['partners', 'search', partnerSearch],
+    queryKey: ['partners', 'search', debouncedPartnerSearch],
     queryFn: () => partnersApi.list({
-      query: partnerSearch || undefined,
+      query: debouncedPartnerSearch || undefined,
       active: true,
       limit: 20,
     }),
-    enabled: partnerSuggestionsOpen,
+    enabled: partnerSuggestionsOpen && partnerSearch.trim() === debouncedPartnerSearch,
   });
 
   const {
@@ -134,6 +139,18 @@ export function JobDrawer() {
   const parkWaybill  = Number(watch('park_waybill'))  || 0;
   const subletAmount = Number(watch('sublet_amount')) || 0;
   const partnerAmount= Number(watch('partner_amount'))|| 0;
+  const hasUnassignedPayments = !!existingJob?.payments.some((payment) => payment.purpose == null);
+  const feeChangeBlocked = !!(
+    editingJobId &&
+    hasUnassignedPayments &&
+    existingJob &&
+    (
+      officeFee !== existingJob.office_fee ||
+      parkWaybill !== existingJob.park_waybill ||
+      (execution === 'sublet' && !subletReceivingPayment ? subletAmount : 0) !== existingJob.sublet_amount ||
+      (hasPartner ? partnerAmount : 0) !== existingJob.partner_amount
+    )
+  );
 
   const liveTotal =
     officeFee +
@@ -247,11 +264,15 @@ export function JobDrawer() {
   const partnerName = watch('partner_name') ?? '';
   const partnerPhone = watch('partner_phone') ?? '';
   const selectedClientId = watch('client_id');
-  const matchingClients = clientName.trim() ? clients : [];
+  const clientSearchSettled = clientSearch.trim() === debouncedClientSearch;
+  const matchingClients = clientName.trim() && clientSearchSettled ? clients : [];
+  const clientSearchPending = clientName.trim().length > 0 && !clientSearchSettled;
   const selectedClient = Boolean(selectedClientId);
   const selectedPartner = Boolean(selectedPartnerId);
   const partners = partnersData?.data ?? [];
-  const matchingPartners = partnerName.trim() ? partners : [];
+  const partnerSearchSettled = partnerSearch.trim() === debouncedPartnerSearch;
+  const partnerSearchPending = partnerName.trim().length > 0 && !partnerSearchSettled;
+  const matchingPartners = partnerName.trim() && partnerSearchSettled ? partners : [];
   const mutationErrorMessage = isAxiosError(mutation.error)
     ? (() => {
         const responseData: unknown = mutation.error.response?.data;
@@ -297,6 +318,7 @@ export function JobDrawer() {
             <Button
               className="flex-1"
               loading={mutation.isPending}
+              disabled={feeChangeBlocked}
               onClick={handleSubmit((d) => mutation.mutate(d))}
             >
               {editingJobId ? 'Save Changes' : 'Create Job'}
@@ -309,6 +331,11 @@ export function JobDrawer() {
         <div className="mb-4 rounded-lg border border-loss-bg bg-loss-bg px-4 py-3 text-sm text-loss">
           {mutationErrorMessage}
         </div>
+      )}
+      {editingJobId && hasUnassignedPayments && (
+        <p role="status" className="mb-4 rounded-lg border border-border bg-page px-4 py-3 text-sm text-ink-muted">
+          Assign a purpose to every existing payment and refund in Payment history before changing this job’s fees.
+        </p>
       )}
 
       <form className="space-y-3">
@@ -380,10 +407,10 @@ export function JobDrawer() {
                 </ul>
               )}
             </div>
-            {clientSuggestionsOpen && !selectedClient && clientName.trim() && clientsLoading && (
+            {clientSuggestionsOpen && !selectedClient && clientName.trim() && (clientSearchPending || clientsLoading) && (
               <p className="mt-1 text-xs text-ink-muted">Searching clients…</p>
             )}
-            {clientSuggestionsOpen && !selectedClient && clientName.trim() && clientsError && (
+            {clientSuggestionsOpen && !selectedClient && clientName.trim() && clientSearchSettled && clientsError && (
               <p role="alert" className="mt-1 text-xs text-loss">Could not search clients. You can still enter a new client.</p>
             )}
           </div>
@@ -626,10 +653,10 @@ export function JobDrawer() {
                     </ul>
                   )}
                 </div>
-                {partnerSuggestionsOpen && !selectedPartner && partnerName.trim() && partnersLoading && (
+                {partnerSuggestionsOpen && !selectedPartner && partnerName.trim() && (partnerSearchPending || partnersLoading) && (
                   <p className="mt-1 text-xs text-ink-muted">Searching partners…</p>
                 )}
-                {partnerSuggestionsOpen && !selectedPartner && partnerName.trim() && partnersError && (
+                {partnerSuggestionsOpen && !selectedPartner && partnerName.trim() && partnerSearchSettled && partnersError && (
                   <p role="alert" className="mt-1 text-xs text-loss">Partner search failed. You can still enter a new partner.</p>
                 )}
               </div>

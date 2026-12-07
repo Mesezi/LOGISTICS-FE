@@ -14,6 +14,7 @@ import { Select } from '@/components/ui/Select';
 import { Button } from '@/components/ui/Button';
 import { Autocomplete } from '@/components/ui/Autocomplete';
 import { format } from 'date-fns';
+import { useDebouncedValue } from '@/lib/useDebouncedValue';
 
 const schema = z.object({
   description:  z.string().min(1, 'Required'),
@@ -34,6 +35,7 @@ export function ExpenseDrawer() {
   const qc = useQueryClient();
   const [clientQuery, setClientQuery] = useState('');
   const [clientPhone, setClientPhone] = useState('');
+  const debouncedClientQuery = useDebouncedValue(clientQuery.trim());
 
   const { data: existing } = useQuery({
     queryKey: ['expense', editingExpenseId],
@@ -45,13 +47,6 @@ export function ExpenseDrawer() {
   const { data: ridersData } = useQuery({
     queryKey: ['riders', 'active'],
     queryFn: () => ridersApi.list({ active: true, limit: 100 }),
-  });
-
-  const { data: clientsData, isLoading: clientsLoading, isError: clientsError } = useQuery({
-    queryKey: ['clients', 'expense-search', clientQuery],
-    queryFn: () => clientsApi.list({ query: clientQuery, limit: 10 }),
-    enabled: clientQuery.trim().length > 0,
-    staleTime: 30_000,
   });
 
   const {
@@ -68,6 +63,19 @@ export function ExpenseDrawer() {
 
   const owner = watch('owner');
   const mode  = watch('mode');
+  const selectedClientId = watch('client_id');
+  const clientSearchSettled = clientQuery.trim() === debouncedClientQuery;
+  const clientSearchPending = clientQuery.trim().length > 0 && !clientSearchSettled;
+
+  const { data: clientsData, isFetching: clientsLoading, isError: clientsError } = useQuery({
+    queryKey: ['clients', 'expense-search', debouncedClientQuery],
+    queryFn: () => clientsApi.list({ query: debouncedClientQuery, limit: 10 }),
+    enabled: owner === 'client' &&
+      !selectedClientId &&
+      clientSearchSettled &&
+      debouncedClientQuery.length > 0,
+    staleTime: 30_000,
+  });
 
   useEffect(() => {
     if (existing) {
@@ -214,14 +222,14 @@ export function ExpenseDrawer() {
                     setClientPhone('');
                     setValue('client_id', '');
                   }}
-                  aria-expanded={clients.length > 0}
+                  aria-expanded={clientSearchSettled && !selectedClientId && clients.length > 0}
                   aria-autocomplete="list"
                   role="combobox"
                 />
-                {clientQuery.trim() && clients.length > 0 && (
+                {clientQuery.trim() && clientSearchSettled && !selectedClientId && clients.length > 0 && (
                   <ul role="listbox" className="absolute left-0 right-0 top-full z-30 mt-1 max-h-48 overflow-auto rounded-xl border border-border bg-card p-1 shadow-[var(--shadow-dialog)]">
                     {clients.map((client) => (
-                      <li key={client.id} role="option" aria-selected={watch('client_id') === String(client.id)}>
+                      <li key={client.id} role="option" aria-selected={selectedClientId === String(client.id)}>
                         <button
                           type="button"
                           onClick={() => {
@@ -239,13 +247,15 @@ export function ExpenseDrawer() {
                   </ul>
                 )}
               </div>
-              {clientsLoading && <p className="text-xs text-ink-muted">Searching clients…</p>}
-              {clientQuery.trim() && clients.length === 0 && !clientsLoading && (
+              {clientQuery.trim() && (clientSearchPending || clientsLoading) && (
+                <p className="text-xs text-ink-muted">Searching clients…</p>
+              )}
+              {clientQuery.trim() && clientSearchSettled && !selectedClientId && clients.length === 0 && !clientsLoading && (
                 <p className="text-xs text-ink-muted">
                   {clientsError ? 'Client search unavailable; a new client will be created when you save.' : 'No matching client. A new client will be created when you save.'}
                 </p>
               )}
-              {!watch('client_id') && clientQuery.trim() && (
+              {!selectedClientId && clientQuery.trim() && (
                 <Input
                   label="Client phone (optional)"
                   type="tel"

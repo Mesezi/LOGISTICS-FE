@@ -71,7 +71,7 @@ export default function DashboardPage() {
 
   const outstanding = Math.max(
     0,
-    (daily?.officeFees ?? 0) - (daily?.paymentsReceived ?? 0) + (daily?.refundsIssued ?? 0),
+    (daily?.officeFees ?? 0) - (daily?.officeFeeNetReceived ?? 0),
   );
 
   const needsAttention = jobs.filter(
@@ -102,10 +102,10 @@ export default function DashboardPage() {
 
   /* chart maths */
   const weekData = weekQueries.map((q) => q.data);
-  const maxCash  = Math.max(...weekData.map((d) => d?.paymentsReceived ?? 0), 1);
+  const maxCash  = Math.max(...weekData.map((d) => d?.officeFeeNetReceived ?? 0), 1);
   const maxJobs  = Math.max(...weekData.map((d) => d?.jobCount ?? 0), 1);
   const cashLine = weekData
-    .map((d, i) => `${57 + i * 90},${147 - ((d?.paymentsReceived ?? 0) / maxCash) * 118}`)
+    .map((d, i) => `${57 + i * 90},${147 - ((d?.officeFeeNetReceived ?? 0) / maxCash) * 118}`)
     .join(' ');
 
   return (
@@ -175,7 +175,7 @@ export default function DashboardPage() {
       {/* KPI cards */}
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         <KpiCard title="Office Income" value={fmt(daily?.officeFees ?? 0)}                                              icon={TrendingUp}    loading={dailyLoading} />
-        <KpiCard title="Cash / Bank"   value={fmt((daily?.paymentsReceived ?? 0) - (daily?.refundsIssued ?? 0))}        icon={Banknote}      loading={dailyLoading} />
+        <KpiCard title="Cash / Bank"   value={fmt(daily?.officeFeeNetReceived ?? 0)}                                      icon={Banknote}      loading={dailyLoading} />
         <KpiCard title="Expenses"      value={fmt(daily?.expenses ?? 0)}                                                icon={Receipt}       loading={dailyLoading} />
         <KpiCard title="Outstanding"   value={fmt(outstanding)}                                                         icon={TriangleAlert} loading={dailyLoading} />
       </div>
@@ -253,7 +253,7 @@ export default function DashboardPage() {
                   <circle
                     key={weekDays[i]?.date ?? i}
                     cx={57 + i * 90}
-                    cy={147 - ((day?.paymentsReceived ?? 0) / maxCash) * 118}
+                    cy={147 - ((day?.officeFeeNetReceived ?? 0) / maxCash) * 118}
                     r="3.5"
                     fill="var(--card)"
                     stroke="var(--ink-dark)"
@@ -274,7 +274,7 @@ export default function DashboardPage() {
             <div>
               <p className="text-[11px] text-ink-muted">Payments received</p>
               <p className="mt-1 tabular text-lg font-semibold text-ink">
-                {dailyLoading ? '—' : fmt(daily?.paymentsReceived ?? 0)}
+                {dailyLoading ? '—' : fmt(daily?.officeFeeNetReceived ?? 0)}
               </p>
             </div>
           </div>
